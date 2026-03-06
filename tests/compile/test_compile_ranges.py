@@ -26,7 +26,7 @@ from vllm.forward_context import set_forward_context
 BATCH_SIZE = 64
 MLP_SIZE = 128
 
-
+print("time to excute support_torch_compile")
 @support_torch_compile
 class TestModel(nn.Module):
     def __init__(self, *, vllm_config: VllmConfig, prefix: str = "", **kwargs) -> None:
@@ -94,7 +94,9 @@ def test_compile_ranges(use_fresh_inductor_cache):
     )
 
     with set_current_vllm_config(vllm_config):
+        print("start model init")
         model = TestModel(vllm_config=vllm_config, prefix="").eval()
+        print("model init done")
         # Number of compilations: 3 for each compile range + 2 compile sizes
         batch_sizes = [1, 4, 16, 24, 48, 64, 8192]
 
@@ -103,6 +105,7 @@ def test_compile_ranges(use_fresh_inductor_cache):
             num_piecewise_graphs_seen=1,
             num_backend_compilations=5,
         ):
+            print("start call model")
             run_model(vllm_config, model, batch_sizes)
         assert post_grad_range_checker.num_calls == 5
 

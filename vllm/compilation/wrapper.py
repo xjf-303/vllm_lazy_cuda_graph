@@ -129,7 +129,7 @@ class TorchCompileWithNoGuardsWrapper:
         )
         if mode is None:
             raise RuntimeError("Compilation mode cannot be NO_COMPILATION")
-
+        print("start init backend")
         backend = vllm_config.compilation_config.init_backend(vllm_config)
         options = {}
 

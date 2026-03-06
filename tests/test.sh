@@ -1,0 +1,3 @@
+cd /data/jingfxiong/vllm_torch_compile
+export CUDA_VISIBLE_DEVICES=6
+pytest tests/model_executor/model_loader/fastsafetensors_loader/test_fastsafetensors_loader.py -vs
