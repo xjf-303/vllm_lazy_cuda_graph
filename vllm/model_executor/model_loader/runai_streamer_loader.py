@@ -17,6 +17,11 @@ from vllm.model_executor.model_loader.weight_utils import (
 )
 from vllm.transformers_utils.runai_utils import is_runai_obj_uri, list_safetensors
 
+import time
+from vllm.logger import init_logger
+logger = init_logger(__name__)
+
+
 
 class RunaiModelStreamerLoader(BaseModelLoader):
     """
@@ -110,6 +115,12 @@ class RunaiModelStreamerLoader(BaseModelLoader):
         model_weights = model_config.model
         if model_weights_override := model_config.model_weights:
             model_weights = model_weights_override
+        counter_before_loading_weights = time.perf_counter()
         model.load_weights(
             self._get_weights_iterator(model_weights, model_config.revision)
+        )
+        counter_after_loading_weights = time.perf_counter()
+        logger.info(
+            "Loading weights took %.2f seconds",
+            counter_after_loading_weights - counter_before_loading_weights,
         )

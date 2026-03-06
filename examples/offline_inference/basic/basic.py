@@ -16,7 +16,12 @@ sampling_params = SamplingParams(temperature=0.8, top_p=0.95)
 
 def main():
     # Create an LLM.
-    llm = LLM(model="facebook/opt-125m")
+    # llm = LLM(model="/data/jingfxiong/models--Qwen--Qwen3-8B",load_format="instanttensor",gpu_memory_utilization=0.6,enforce_eager=True)
+    # llm = LLM(model="/data/jingfxiong/models--Qwen--Qwen3-8B",gpu_memory_utilization=0.6,enforce_eager=True)
+    # llm = LLM(model="/data/jingfxiong/models--Qwen--Qwen3-8B",load_format="runai_streamer",gpu_memory_utilization=0.6,enforce_eager=True)
+    llm = LLM(model="/data/jingfxiong/models--Qwen--Qwen3-32B",load_format="runai_streamer",gpu_memory_utilization=0.9,enforce_eager=True)
+    # llm = LLM(model="/data/jingfxiong/models--Qwen--Qwen3-32B-sharded",load_format="runai_streamer_sharded",gpu_memory_utilization=0.9,enforce_eager=True)
+    # llm = LLM(model="/data/jingfxiong/models--Qwen--Qwen3-8B-sharded",load_format="runai_streamer_sharded",gpu_memory_utilization=0.6,enforce_eager=True)
     # Generate texts from the prompts.
     # The output is a list of RequestOutput objects
     # that contain the prompt, generated text, and other information.
