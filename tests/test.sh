@@ -1,5 +1,5 @@
 cd /data/jingfxiong/vllm_torch_compile
-export CUDA_VISIBLE_DEVICES=7
+export CUDA_VISIBLE_DEVICES=4
 # pytest tests/model_executor/model_loader/fastsafetensors_loader/test_fastsafetensors_loader.py -vs
 
 # python examples/offline_inference/save_sharded_state.py \
