@@ -29,6 +29,9 @@ from vllm.v1.kv_cache_interface import (
 )
 
 logger = init_logger(__name__)
+import gc
+from contextlib import contextmanager
+import vllm.envs as envs
 
 
 @dataclass
@@ -362,3 +365,17 @@ def is_residual_scattered_for_sp(
     if compile_sizes is None:
         return False
     return num_input_tokens in compile_sizes
+
+@contextmanager
+def maybe_freeze_gc(allow_collect: bool = True):
+    # Optimize garbage collection during CUDA graph capture.   
+    # Freeze remaining objects from being included   
+    # in future collections.    
+    should_freeze = not envs.VLLM_ENABLE_CUDAGRAPH_GC    
+    if should_freeze:        
+        gc.freeze()    
+    try:        
+        yield    
+    finally:        
+        if should_freeze:            
+            gc.unfreeze()

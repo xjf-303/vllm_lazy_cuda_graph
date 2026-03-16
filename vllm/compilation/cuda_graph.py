@@ -210,6 +210,8 @@ class CUDAGraphWrapper:
         batch_descriptor = forward_context.batch_descriptor
         cudagraph_runtime_mode = forward_context.cudagraph_runtime_mode
 
+        # logger.info(f"cudagraph_runtime_mode:{cudagraph_runtime_mode}")
+        # logger.info(f"self.runtime_mode:{self.runtime_mode}")
         if (
             cudagraph_runtime_mode == CUDAGraphMode.NONE
             or cudagraph_runtime_mode != self.runtime_mode
@@ -245,9 +247,14 @@ class CUDAGraphWrapper:
             # validate that cudagraph capturing is legal at this point.
             validate_cudagraph_capturing_enabled()
 
-            input_addresses = [
-                x.data_ptr() for x in args if isinstance(x, torch.Tensor)
-            ]
+            # input_addresses = [
+            #     x.data_ptr() for x in args if isinstance(x, torch.Tensor)
+            # ]
+            # 修改后：同时收集 kwargs 里的 tensor（FULL 模式下参数全在 kwargs 里）
+            input_addresses = [x.data_ptr() for x in args if isinstance(x, torch.Tensor)]
+            input_addresses += [
+                v.data_ptr() for v in kwargs.values() if isinstance(v, torch.Tensor)
+            ] 
             entry.input_addresses = input_addresses
             cudagraph = torch.cuda.CUDAGraph()
 
@@ -307,9 +314,14 @@ class CUDAGraphWrapper:
 
         if self.is_debugging_mode:
             # check if the input addresses are the same
-            new_input_addresses = [
-                x.data_ptr() for x in args if isinstance(x, torch.Tensor)
-            ]
+            # new_input_addresses = [
+            #     x.data_ptr() for x in args if isinstance(x, torch.Tensor)
+            # ]
+            # 修改后：同时检验 kwargs 里的 tensor
+            new_input_addresses = [x.data_ptr() for x in args if isinstance(x, torch.Tensor)]
+            new_input_addresses += [
+                v.data_ptr() for v in kwargs.values() if isinstance(v, torch.Tensor)
+            ] 
             assert new_input_addresses == entry.input_addresses, (
                 f"Input addresses for cudagraphs are different "
                 f"during replay. Expected {entry.input_addresses}, "
@@ -319,5 +331,8 @@ class CUDAGraphWrapper:
         # Sync offloader before replay - ensures any external dependencies
         # from pre-capture prefetches are satisfied.
         get_offloader().sync_prev_onload()
+        module_name = getattr(self.runnable, "submod_name", None) or type(self.runnable).__name__
+        logger.info(f"come in replay module:{module_name} address:{entry.input_addresses}")
+        # logger.info(f"come in replay address:{entry.input_addresses}")
         entry.cudagraph.replay()
         return entry.output

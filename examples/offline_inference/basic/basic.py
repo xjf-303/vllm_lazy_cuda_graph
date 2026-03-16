@@ -11,20 +11,28 @@ prompts = [
     "The future of AI is",
 ]
 # Create a sampling params object.
-sampling_params = SamplingParams(temperature=0.8, top_p=0.95)
+# sampling_params = SamplingParams(temperature=0.8, top_p=0.95)
+sampling_params = SamplingParams(temperature=0.0)
 model_path_8B="/dev/shm/models--Qwen--Qwen3-8B"#"/data/jingfxiong/models--Qwen--Qwen3-8B"
 model_path_32B="/dev/shm/models--Qwen--Qwen3-32B"#"/data/jingfxiong/models--Qwen--Qwen3-32B"
 
 def main():
-    # Create an LLM.
+    # experiment for load_model.
     # llm = LLM(model=model_path_8B,load_format="instanttensor",gpu_memory_utilization=0.6,enforce_eager=True)
     # llm = LLM(model=model_path_8B,gpu_memory_utilization=0.6,enforce_eager=True)
-    llm = LLM(model=model_path_8B,load_format="runai_streamer",gpu_memory_utilization=0.6,enforce_eager=True)
+    # llm = LLM(model=model_path_8B,load_format="runai_streamer",gpu_memory_utilization=0.6,enforce_eager=True)
     # llm = LLM(model=model_path_32B,gpu_memory_utilization=0.9,enforce_eager=True)
     # llm = LLM(model=model_path_32B,load_format="instanttensor",gpu_memory_utilization=0.9,enforce_eager=True)
     # llm = LLM(model=model_path_32B,load_format="runai_streamer",gpu_memory_utilization=0.9,enforce_eager=True)
     # llm = LLM(model="/data/jingfxiong/models--Qwen--Qwen3-32B-sharded",load_format="runai_streamer_sharded",gpu_memory_utilization=0.9,enforce_eager=True)
     # llm = LLM(model="/data/jingfxiong/models--Qwen--Qwen3-8B-sharded",load_format="runai_streamer_sharded",gpu_memory_utilization=0.6,enforce_eager=True)
+
+    #experiment for lazy_cuda_graph
+    # llm = LLM(model=model_path_8B,gpu_memory_utilization=0.6,compilation_config={
+    #         "cudagraph_mode":"FULL"})
+    llm = LLM(model=model_path_8B,gpu_memory_utilization=0.6,compilation_config={
+            "use_delay_cudagraph_capture": False,"cudagraph_mode":"PIECEWISE"},)#FULL_AND_PIECEWISE
+
     # Generate texts from the prompts.
     # The output is a list of RequestOutput objects
     # that contain the prompt, generated text, and other information.

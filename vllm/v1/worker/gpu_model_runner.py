@@ -191,6 +191,7 @@ from .utils import (
     bind_kv_cache,
     prepare_kernel_block_sizes,
     sanity_check_mm_encoder_outputs,
+    maybe_freeze_gc,
 )
 
 if TYPE_CHECKING:
@@ -5295,7 +5296,8 @@ class GPUModelRunner(
         gc.collect()
 
     @instrument(span_name="Capture model")
-    def capture_model(self) -> int:
+    # def capture_model(self) -> int:
+    def capture_model(self, specific_token_num: int = None) -> int:
         if self.compilation_config.cudagraph_mode == CUDAGraphMode.NONE:
             logger.warning(
                 "Skipping CUDA graph capture. To turn on CUDA graph capture, "
@@ -5307,40 +5309,107 @@ class GPUModelRunner(
 
         start_time = time.perf_counter()
 
-        @contextmanager
-        def freeze_gc():
-            # Optimize garbage collection during CUDA graph capture.
-            # Clean up, then freeze all remaining objects from being included
-            # in future collections.
-            gc.collect()
-            should_freeze = not envs.VLLM_ENABLE_CUDAGRAPH_GC
-            if should_freeze:
-                gc.freeze()
-            try:
-                yield
-            finally:
-                if should_freeze:
-                    gc.unfreeze()
-                    gc.collect()
-
         # Trigger CUDA graph capture for specific shapes.
         # Capture the large shapes first so that the smaller shapes
         # can reuse the memory pool allocated for the large shapes.
-        set_cudagraph_capturing_enabled(True)
-        with freeze_gc(), graph_capture(device=self.device):
-            start_free_gpu_memory = torch.cuda.mem_get_info()[0]
 
-            for (
-                runtime_mode,
-                batch_descs,
-            ) in self.cudagraph_dispatcher.get_capture_descs():
-                self._capture_cudagraphs(
-                    batch_descriptors=batch_descs,
-                    cudagraph_runtime_mode=runtime_mode,
-                )
+        set_cudagraph_capturing_enabled(True)
+        # clean up if cudagraph capture for all the batch sizes
+        # if not specific_token_num:
+        gc.collect()
+
+        # ===== MEMORY DIAGNOSIS: sample at multiple points =====
+        # def _mem_snapshot(tag: str):
+        #     torch.cuda.synchronize()
+        #     free, total = torch.cuda.mem_get_info()
+        #     allocated = torch.cuda.memory_allocated()
+        #     reserved  = torch.cuda.memory_reserved()
+        #     logger.info(
+        #         "[MEM DIAG] %s | free=%.2f MiB | allocated=%.2f MiB"
+        #         " | reserved=%.2f MiB | total=%.2f MiB",
+        #         tag,
+        #         free      / (1024**2),
+        #         allocated / (1024**2),
+        #         reserved  / (1024**2),
+        #         total     / (1024**2),
+        #     )
+        #     return free
+
+        # mem_0 = _mem_snapshot("0_before_gc_and_sync")
+        gc.collect()
+        torch.cuda.synchronize()
+        # mem_1 = _mem_snapshot("1_after_gc_sync_before_graph_capture_ctx")
+        # ===== END DIAGNOSIS POINT 1 =====
+
+        # Sample free memory BEFORE entering graph_capture context to avoid
+        # graph_pool creation skewing the baseline measurement.
+        torch.cuda.synchronize()
+        start_free_gpu_memory = torch.cuda.mem_get_info()[0]
+        with maybe_freeze_gc(), graph_capture(device=self.device):
+            # mem_2 = _mem_snapshot("2_inside_graph_capture_ctx_before_capture")
+            # start_free_gpu_memory = torch.cuda.mem_get_info()[0]
+
+            if not specific_token_num:
+                for (
+                    runtime_mode,
+                    batch_descs,
+                ) in self.cudagraph_dispatcher.get_capture_descs():
+                    self._capture_cudagraphs(
+                        batch_descriptors=batch_descs,
+                        cudagraph_runtime_mode=runtime_mode,
+                    )
+            else:
+                logger.info(f"specific_token_num:{specific_token_num}")
+                cudagraph_mode = self.compilation_config.cudagraph_mode
+                if cudagraph_mode.mixed_mode() != CUDAGraphMode.NONE:
+                    logger.info("come in mix mode")
+                    logger.info(f"self.cudagraph_dispatcher.cudagraph_keys:{self.cudagraph_dispatcher.cudagraph_keys}")
+                    cudagraph_runtime_mode = cudagraph_mode.mixed_mode()
+                    batch_desc = self.cudagraph_dispatcher\
+                        ._create_padded_batch_descriptor(
+                            specific_token_num,
+                            uniform_decode=False,
+                            has_lora=False,
+                            num_active_loras=0,
+                        )
+                    self.cudagraph_dispatcher.add_cudagraph_key(
+                        cudagraph_runtime_mode, batch_desc)
+                    logger.info(f"after add self.cudagraph_dispatcher.cudagraph_keys:{self.cudagraph_dispatcher.cudagraph_keys}")
+                    self._capture_cudagraphs(
+                        batch_descriptors=[batch_desc],
+                        cudagraph_runtime_mode=cudagraph_runtime_mode,)
+                # Capture full cudagraph for uniform decode batches if we have
+                # dont already have full mixed prefill-decode cudagraphs
+                if cudagraph_mode.decode_mode() == CUDAGraphMode.FULL and \
+                    cudagraph_mode.separate_routine():
+                    logger.info("come in decode mode")
+                    max_num_tokens = self.scheduler_config.max_num_seqs * \
+                            self.uniform_decode_query_len
+
+                    decode_batch_descs = []
+                    if (specific_token_num <= max_num_tokens
+                            and specific_token_num
+                            >= self.uniform_decode_query_len):
+                        decode_batch_desc = self.cudagraph_dispatcher\
+                            ._create_padded_batch_descriptor(
+                                specific_token_num,
+                                uniform_decode=True,
+                                has_lora=False,
+                                num_active_loras=0,
+                            )
+                        self.cudagraph_dispatcher.add_cudagraph_key(
+                            CUDAGraphMode.FULL, decode_batch_desc)
+                        decode_batch_descs = [decode_batch_desc]
+
+                    self._capture_cudagraphs(
+                        batch_descriptors=decode_batch_descs,
+                        cudagraph_runtime_mode=CUDAGraphMode.FULL,
+                    )
 
             torch.cuda.synchronize()
             end_free_gpu_memory = torch.cuda.mem_get_info()[0]
+            # mem_3 = _mem_snapshot("3_inside_graph_capture_ctx_after_sync")
+        # mem_4 = _mem_snapshot("4_after_exiting_graph_capture_ctx")
 
         # Disable cudagraph capturing globally, so any unexpected cudagraph
         # capturing will be detected and raise an error after here.
@@ -5348,7 +5417,6 @@ class GPUModelRunner(
         # we may do lazy capturing in future that still allows capturing
         # after here.
         set_cudagraph_capturing_enabled(False)
-
         # Lock workspace to prevent resizing during execution.
         # Max workspace sizes should have been captured during warmup/profiling.
         lock_workspace()
@@ -5357,12 +5425,20 @@ class GPUModelRunner(
         elapsed_time = end_time - start_time
         cuda_graph_size = start_free_gpu_memory - end_free_gpu_memory
         # This usually takes 5~20 seconds.
-        logger.info_once(
-            "Graph capturing finished in %.0f secs, took %.2f GiB",
-            elapsed_time,
-            cuda_graph_size / (1 << 30),
-            scope="local",
-        )
+        # logger.info_once(
+        #     "Graph capturing finished in %.0f secs, took %.2f GiB",
+        #     elapsed_time,
+        #     cuda_graph_size / (1 << 30),
+        #     scope="local",
+        # )
+        if not specific_token_num:
+            logger.info("Graph capturing finished in %.0f secs, took %.2f GiB",
+                        elapsed_time, cuda_graph_size / (1 << 30))
+        else:
+            logger.info(
+                """Graph capturing for %d input tokens
+                        finished in %.3f secs, took %.2f MiB""",
+                specific_token_num, elapsed_time, cuda_graph_size / (1024**2))
         return cuda_graph_size
 
     def _capture_cudagraphs(
@@ -5420,19 +5496,20 @@ class GPUModelRunner(
                 )
             )
 
-            for _ in range(self.compilation_config.cudagraph_num_of_warmups):
+            # for _ in range(self.compilation_config.cudagraph_num_of_warmups):
                 # Use CUDAGraphRuntimeStyle.NONE (default) for warmup.
                 # But be careful, warm up with `NONE` is orthogonal to
                 # if we want to warm up attention or not. This is
                 # different from the case where `FULL` implies capture
                 # attention while `PIECEWISE` implies no attention.
-
-                dummy_run(
-                    num_tokens,
-                    cudagraph_runtime_mode=CUDAGraphMode.NONE,
-                    allow_microbatching=allow_microbatching,
-                    num_active_loras=num_active_loras,
-                )
+                # logger.info("cuda graph warm up")
+                # dummy_run(
+                #     num_tokens,
+                #     cudagraph_runtime_mode=CUDAGraphMode.NONE,
+                #     allow_microbatching=allow_microbatching,
+                #     num_active_loras=num_active_loras,
+                # )
+                # logger.info("cuda graph warm up over")
 
             # Capture run
             dummy_run(

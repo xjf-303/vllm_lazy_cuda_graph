@@ -864,10 +864,10 @@ class VllmBackend:
         compiler_hash = self.compiler_manager.compute_hash(vllm_config)
         forward_code_files = list(sorted(self.compilation_config.traced_files))
 
-        logger.debug(
-            "Traced files (to be considered for compilation cache):\n%s",
-            lazy(lambda: "\n".join(forward_code_files)),
-        )
+        # logger.debug(
+        #     "Traced files (to be considered for compilation cache):\n%s",
+        #     lazy(lambda: "\n".join(forward_code_files)),
+        # )
         hash_content = []
         for filepath in forward_code_files:
             hash_content.append(filepath)
@@ -936,11 +936,11 @@ class VllmBackend:
 
         # Persist and log only hash-relevant factors together.
         try:
-            logger.debug(
-                "Compile env factors (raw):\n%s\nVllm config hash: %s",
-                lazy(partial(pprint.pformat, env_factors, width=120)),
-                config_hash,
-            )
+            # logger.debug(
+            #     "Compile env factors (raw):\n%s\nVllm config hash: %s",
+            #     lazy(partial(pprint.pformat, env_factors, width=120)),
+            #     config_hash,
+            # )
             meta_path = os.path.join(local_cache_dir, "cache_key_factors.json")
             if not os.path.exists(meta_path):
                 with open(meta_path, "w") as f:
@@ -995,8 +995,8 @@ class VllmBackend:
             fx_split_ops: list[str] = []
         else:
             fx_split_ops = self.compilation_config.splitting_ops or []
-
         self.split_gm, self.piecewise_graphs = split_graph(graph, fx_split_ops)
+
 
         # keep a split_gm copy from BEFORE the interpreter replaces
         # submodules with PiecewiseBackend -- used for serialization
@@ -1024,7 +1024,6 @@ class VllmBackend:
             for item in self.piecewise_graphs
             if not item.is_splitting_graph
         ]
-
         # Extract fake values from the graph to use them when needed.
         all_fake_values = []
         for i in graph.graph.find_nodes(op="placeholder"):

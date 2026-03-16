@@ -180,15 +180,12 @@ def support_torch_compile(
     specific values. It is needed for some models to avoid data dependent
     errors.
     """
-    print("call support_torch_compile with cls:", cls)
     def cls_decorator_helper(cls: type[_T]) -> type[_T]:
         # helper to pass `dynamic_arg_dims` to `_support_torch_compile`
         # to avoid too much indentation for `_support_torch_compile`
         if not hasattr(cls, "forward"):
             raise TypeError("decorated class should have a forward method.")
         sig = inspect.signature(cls.forward)
-        print(f"sig:{sig}")
-        print(f"sig.parameters:{sig.parameters}")
         inferred_dynamic_arg_dims = dynamic_arg_dims
         if inferred_dynamic_arg_dims is None:
             inferred_dynamic_arg_dims = {}
@@ -285,7 +282,6 @@ def _support_torch_compile(
     old_init = cls.__init__
 
     setattr(cls, IGNORE_COMPILE_KEY, False)
-    print("before model init")
     def __init__(
         self: _T,
         *,
@@ -293,7 +289,6 @@ def _support_torch_compile(
         prefix: str = "",
         **kwargs: Any,
     ) -> None:
-        print("in the model init")
         if vllm_config is None:
             vllm_config = get_current_vllm_config()
 
@@ -327,7 +322,6 @@ def _support_torch_compile(
         self.compiled = False
 
         # Handled by monkeypatching `TorchCompileWithNoGuardsWrapper` into base class
-        print("start TorchCompileWithNoGuardsWrapper.__init__")
         TorchCompileWithNoGuardsWrapper.__init__(self)
 
     cls.__init__ = __init__
@@ -389,7 +383,6 @@ def _support_torch_compile(
         # torch.compiler.is_compiling() means we are inside the compilation
         # e.g. TPU has the compilation logic in model runner, so we don't
         # need to compile the model inside.
-        print("in the call model")
         if self.do_not_compile or torch.compiler.is_compiling():
             return self.forward(*args, **kwargs)
 
