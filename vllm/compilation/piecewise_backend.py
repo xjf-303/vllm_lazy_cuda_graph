@@ -280,29 +280,29 @@ class PiecewiseBackend:
     def _maybe_compile_for_range_entry(
         self, range_entry: RangeEntry, args: tuple[Any, ...]
     ) -> Any:
-        logger.debug(f"range_entry is compiled:{range_entry.compiled},compile range is:{range_entry.compile_range},runnable is:{range_entry.runnable}")
+        # logger.debug(f"range_entry is compiled:{range_entry.compiled},compile range is:{range_entry.compile_range},runnable is:{range_entry.runnable}")
         if not range_entry.compiled:
             if self.compiled_runnables is not None:
-                logger.debug(
-                    "[WARMUP->COMPILE] graph_index=%d range=%s: "
-                    "loading pre-compiled runnable from AOT cache "
-                    "(no Inductor compilation needed).",
-                    self.piecewise_compile_index,
-                    range_entry.compile_range,
-                )
+                # logger.debug(
+                #     "[WARMUP->COMPILE] graph_index=%d range=%s: "
+                #     "loading pre-compiled runnable from AOT cache "
+                #     "(no Inductor compilation needed).",
+                #     self.piecewise_compile_index,
+                #     range_entry.compile_range,
+                # )
                 range_entry.runnable = self.get_compiled_graph_wrapper(
                     self.compiled_runnables[str(range_entry.compile_range)]
                 )
             else:
-                logger.info(
-                    "[WARMUP->COMPILE] graph_index=%d range=%s: "
-                    "first call for this range, triggering Inductor compilation. "
-                    "is_single_size=%s remaining_ranges=%s",
-                    self.piecewise_compile_index,
-                    range_entry.compile_range,
-                    range_entry.compile_range.is_single_size(),
-                    self.to_be_compiled_ranges,
-                )
+                # logger.info(
+                #     "[WARMUP->COMPILE] graph_index=%d range=%s: "
+                #     "first call for this range, triggering Inductor compilation. "
+                #     "is_single_size=%s remaining_ranges=%s",
+                #     self.piecewise_compile_index,
+                #     range_entry.compile_range,
+                #     range_entry.compile_range.is_single_size(),
+                #     self.to_be_compiled_ranges,
+                # )
                 self._log_compile_start(range_entry.compile_range)
 
                 # args are real arguments
@@ -315,14 +315,14 @@ class PiecewiseBackend:
                     else list(args)
                 )
 
-                logger.debug(
-                    "[WARMUP->COMPILE] graph_index=%d range=%s: "
-                    "using %s args (fake=%s).",
-                    self.piecewise_compile_index,
-                    range_entry.compile_range,
-                    len(args_list),
-                    not range_entry.compile_range.is_single_size(),
-                )
+                # logger.debug(
+                #     "[WARMUP->COMPILE] graph_index=%d range=%s: "
+                #     "using %s args (fake=%s).",
+                #     self.piecewise_compile_index,
+                #     range_entry.compile_range,
+                #     len(args_list),
+                #     not range_entry.compile_range.is_single_size(),
+                # )
 
                 with (
                     torch._functorch.config.patch("bundled_autograd_cache", True),

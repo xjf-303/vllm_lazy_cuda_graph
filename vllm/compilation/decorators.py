@@ -396,6 +396,7 @@ def _support_torch_compile(
         # The partition wrapper must be active at runtime for CUDA graph
         # capture to work correctly with inductor graph partitioning.
         if getattr(self, "aot_compiled_fn", None) is not None:
+            logger.debug("come in aot_compiled_fn")
             with maybe_use_cudagraph_partition_wrapper(self.vllm_config):
                 return self.aot_compiled_fn(self, *args, **kwargs)
 

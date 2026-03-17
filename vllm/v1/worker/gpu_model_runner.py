@@ -3304,12 +3304,23 @@ class GPUModelRunner(
                 pyt_hooks.register_hooks(self.model, self.model.__class__.__name__)
                 self.layerwise_nvtx_hooks_registered = True
 
+    # def _get_slot_mappings(
+    #     self,
+    #     num_tokens_padded: int,
+    #     num_reqs_padded: int,
+    #     num_tokens_unpadded: int,
+    #     ubatch_slices: "UBatchSlices | None" = None,
+    # ) -> tuple[
+    #     dict[int, torch.Tensor] | None,
+    #     dict[str, torch.Tensor] | list[dict[str, torch.Tensor]] | None,
+    # ]:
     def _get_slot_mappings(
         self,
         num_tokens_padded: int,
         num_reqs_padded: int,
         num_tokens_unpadded: int,
         ubatch_slices: "UBatchSlices | None" = None,
+        is_graph_capturing: bool = False,   # ← 新增
     ) -> tuple[
         dict[int, torch.Tensor] | None,
         dict[str, torch.Tensor] | list[dict[str, torch.Tensor]] | None,
@@ -3340,12 +3351,16 @@ class GPUModelRunner(
             kv_cache_spec = self.kv_cache_config.kv_cache_groups[
                 kv_cache_gid
             ].kv_cache_spec
-            if isinstance(kv_cache_spec, EncoderOnlyAttentionSpec):
-                slot_mapping = torch.zeros(
-                    (num_tokens_padded,),
-                    dtype=torch.int64,
-                    device=self.device,
-                )
+            # if isinstance(kv_cache_spec, EncoderOnlyAttentionSpec):
+                # slot_mapping = torch.zeros(
+                #     (num_tokens_padded,),
+                #     dtype=torch.int64,
+                #     device=self.device,
+                # )
+            if isinstance(kv_cache_spec, EncoderOnlyAttentionSpec) or is_graph_capturing:                           # ← 新增条件
+                slot_mapping = torch.full(
+                    (num_tokens_padded,), fill_value=-1, dtype=torch.int64, device=self.device
+            )
             else:
                 blk_table = self.input_batch.block_table[kv_cache_gid]
                 slot_mapping = blk_table.slot_mapping.gpu[:num_tokens_padded]
@@ -4863,12 +4878,32 @@ class GPUModelRunner(
 
         attn_metadata: PerLayerAttnMetadata | None = None
 
+        # Only use dummy (-1) slot mappings for PIECEWISE mode during graph
+        # capture. In PIECEWISE mode, KV cache writes happen in the "glue
+        # code" between submods (via unified_kv_cache_update), so a dummy
+        # run with real slot_mapping would corrupt the live KV cache.
+        # In FULL mode, the KV cache write is *part of* the captured graph
+        # (attention runs with force_attention=True), so we must use the
+        # real slot_mapping to correctly capture the graph.
+        piecewise_graph_capturing = (
+            is_graph_capturing
+            and cudagraph_runtime_mode == CUDAGraphMode.PIECEWISE
+        )
         slot_mappings_by_group, slot_mappings = self._get_slot_mappings(
             num_tokens_padded=num_tokens,
             num_reqs_padded=num_reqs_padded,
             num_tokens_unpadded=num_tokens_unpadded,
             ubatch_slices=ubatch_slices_padded,
+            is_graph_capturing=piecewise_graph_capturing,
         )
+
+        # slot_mappings_by_group, slot_mappings = self._get_slot_mappings(
+        #     num_tokens_padded=num_tokens,
+        #     num_reqs_padded=num_reqs_padded,
+        #     num_tokens_unpadded=num_tokens_unpadded,
+        #     ubatch_slices=ubatch_slices_padded,
+        #     is_graph_capturing=is_graph_capturing,   # ← 新增
+        # )
 
         # _dummy_run shares pinned CPU buffers (seq_lens, query_start_loc,
         # etc.) with execute_model.  It must participate in the same event
@@ -5372,8 +5407,13 @@ class GPUModelRunner(
                             has_lora=False,
                             num_active_loras=0,
                         )
-                    self.cudagraph_dispatcher.add_cudagraph_key(
-                        cudagraph_runtime_mode, batch_desc)
+                    # self.cudagraph_dispatcher.add_cudagraph_key(
+                    #     cudagraph_runtime_mode, batch_desc)
+                    if cudagraph_runtime_mode == CUDAGraphMode.PIECEWISE:
+                        from dataclasses import replace as dc_replace
+                        batch_desc = dc_replace(batch_desc,
+                                                num_reqs=None,
+                                                uniform=False)
                     logger.info(f"after add self.cudagraph_dispatcher.cudagraph_keys:{self.cudagraph_dispatcher.cudagraph_keys}")
                     self._capture_cudagraphs(
                         batch_descriptors=[batch_desc],
@@ -5397,8 +5437,8 @@ class GPUModelRunner(
                                 has_lora=False,
                                 num_active_loras=0,
                             )
-                        self.cudagraph_dispatcher.add_cudagraph_key(
-                            CUDAGraphMode.FULL, decode_batch_desc)
+                        # self.cudagraph_dispatcher.add_cudagraph_key(
+                        #     CUDAGraphMode.FULL, decode_batch_desc)
                         decode_batch_descs = [decode_batch_desc]
 
                     self._capture_cudagraphs(
@@ -5419,7 +5459,8 @@ class GPUModelRunner(
         set_cudagraph_capturing_enabled(False)
         # Lock workspace to prevent resizing during execution.
         # Max workspace sizes should have been captured during warmup/profiling.
-        lock_workspace()
+        if not specific_token_num:
+            lock_workspace()
 
         end_time = time.perf_counter()
         elapsed_time = end_time - start_time
@@ -5508,6 +5549,7 @@ class GPUModelRunner(
                 #     cudagraph_runtime_mode=CUDAGraphMode.NONE,
                 #     allow_microbatching=allow_microbatching,
                 #     num_active_loras=num_active_loras,
+                #     force_attention=False,
                 # )
                 # logger.info("cuda graph warm up over")
 

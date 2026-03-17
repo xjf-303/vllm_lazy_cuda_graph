@@ -705,6 +705,10 @@ class Worker(WorkerBase):
     def execute_model(
         self, scheduler_output: "SchedulerOutput"
     ) -> ModelRunnerOutput | AsyncModelRunnerOutput | None:
+        if (self.vllm_config.compilation_config.use_delay_cudagraph_capture
+                    and len(self.incomplete_cudagraph_capture) > 0 and scheduler_output.total_num_scheduled_tokens>0):
+                self._delayed_cudagraph_capture(
+                    scheduler_output.total_num_scheduled_tokens)
         # ensure any previous non-blocking PP sends are complete
         if self._pp_send_work:
             for handle in self._pp_send_work:
@@ -761,10 +765,10 @@ class Worker(WorkerBase):
                 comm_postprocess=comm_postprocess,
             )
 
-        if (self.vllm_config.compilation_config.use_delay_cudagraph_capture
-                and len(self.incomplete_cudagraph_capture) > 0):
-            self._delayed_cudagraph_capture(
-                scheduler_output.total_num_scheduled_tokens)
+        # if (self.vllm_config.compilation_config.use_delay_cudagraph_capture
+        #         and len(self.incomplete_cudagraph_capture) > 0):
+        #     self._delayed_cudagraph_capture(
+        #         scheduler_output.total_num_scheduled_tokens)
 
         with self.annotate_profile(scheduler_output):
             output = self.model_runner.execute_model(
