@@ -388,7 +388,6 @@ class Worker(WorkerBase):
 
         # Execute a forward pass with dummy inputs to profile the memory usage
         # of the model.
-        logger.debug("start memory profile")
         with memory_profiling(
             self.init_snapshot,
             weights_memory=int(self.model_runner.model_memory_usage),
@@ -498,8 +497,6 @@ class Worker(WorkerBase):
             compile_sizes = self.vllm_config.compilation_config.compile_sizes
             warmup_sizes = compile_sizes.copy() if compile_sizes is not None else []
             cg_capture_sizes: list[int] = []
-            logger.info(f"self.vllm_config.compilation_config.compile_sizes:{self.vllm_config.compilation_config.compile_sizes}")
-            logger.info(f"self.vllm_config.compilation_config.cudagraph_mode:{self.vllm_config.compilation_config.cudagraph_mode}")
 
             if self.vllm_config.compilation_config.cudagraph_mode != CUDAGraphMode.NONE:
                 cg_sizes = self.vllm_config.compilation_config.cudagraph_capture_sizes
@@ -518,22 +515,13 @@ class Worker(WorkerBase):
 
         # We skip EPLB here since we don't want to record dummy metrics
         for size in sorted(warmup_sizes, reverse=True):
-            logger.info("Compile and warming up model for size %d", size)
             self.model_runner._dummy_run(size, skip_eplb=True, remove_lora=False)
         self.model_runner.maybe_remove_all_loras(self.model_runner.lora_config)
 
         # Warmup and tune the kernels used during model execution before
         # cuda graph capture.
-        import time
-        t0 = time.perf_counter()
         kernel_warmup(self)
-        logger.info("kernel_warmup took %.2f seconds.",
-                    time.perf_counter() - t0)
-        logger.info("kernel warm up over")
-
         cuda_graph_memory_bytes = 0
-        # if not self.model_config.enforce_eager:
-        #     cuda_graph_memory_bytes = self.model_runner.capture_model()
 
         # If use_delay_cudagraph_capture is False, we capture all
         # the cudagraphs during the initialization. However, if
@@ -646,7 +634,26 @@ class Worker(WorkerBase):
     def get_supported_tasks(self) -> tuple[SupportedTask, ...]:
         return self.model_runner.get_supported_tasks()
     
-    def _delayed_cudagraph_capture(self,
+    # def _delayed_cudagraph_capture(self,
+    #                                total_num_scheduled_tokens: int) -> None:
+    #     # Initialize next_capture variable to None
+    #     next_capture = None
+
+    #     # Check if the scheduled token count is in our compiled CUDAgraphs list
+    #     # Priority to capture the token count that is in execution
+    #     next_capture=self.model_runner.cudagraph_dispatcher._bs_to_padded_graph_size[total_num_scheduled_tokens]
+    #     if next_capture in self.incomplete_cudagraph_capture:
+    #         self.incomplete_cudagraph_capture.remove(next_capture)
+    #     else:
+    #         next_capture = self.incomplete_cudagraph_capture.pop(0)
+    #     # If value in next_comp, call the model_runner to capture the model
+    #     # if next_capture:
+    #     logger.debug(
+    #         "CUDAgraph in execution model time for %d input tokens,%d for capture",
+    #         total_num_scheduled_tokens,next_capture)
+    #     cuda_graph_memory_bytes=self.model_runner.capture_model(next_capture)
+
+    def _delayed_cudagraph_capture_v1(self,
                                    total_num_scheduled_tokens: int) -> None:
         # Initialize next_capture variable to None
         next_capture = None
@@ -656,14 +663,10 @@ class Worker(WorkerBase):
         next_capture=self.model_runner.cudagraph_dispatcher._bs_to_padded_graph_size[total_num_scheduled_tokens]
         if next_capture in self.incomplete_cudagraph_capture:
             self.incomplete_cudagraph_capture.remove(next_capture)
-        else:
-            next_capture = self.incomplete_cudagraph_capture.pop(0)
-        # If value in next_comp, call the model_runner to capture the model
-        # if next_capture:
-        logger.debug(
+            logger.debug(
             "CUDAgraph in execution model time for %d input tokens,%d for capture",
             total_num_scheduled_tokens,next_capture)
-        cuda_graph_memory_bytes=self.model_runner.capture_model(next_capture)
+            cuda_graph_memory_bytes=self.model_runner.capture_model(next_capture)
 
     def get_encoder_timing_stats(self) -> dict[str, dict[str, float | int]]:
         """Get encoder timing stats from model runner."""
@@ -707,7 +710,7 @@ class Worker(WorkerBase):
     ) -> ModelRunnerOutput | AsyncModelRunnerOutput | None:
         if (self.vllm_config.compilation_config.use_delay_cudagraph_capture
                     and len(self.incomplete_cudagraph_capture) > 0 and scheduler_output.total_num_scheduled_tokens>0):
-                self._delayed_cudagraph_capture(
+                self._delayed_cudagraph_capture_v1(
                     scheduler_output.total_num_scheduled_tokens)
         # ensure any previous non-blocking PP sends are complete
         if self._pp_send_work:
@@ -764,11 +767,6 @@ class Worker(WorkerBase):
                 comm_handles=comm_handles,
                 comm_postprocess=comm_postprocess,
             )
-
-        # if (self.vllm_config.compilation_config.use_delay_cudagraph_capture
-        #         and len(self.incomplete_cudagraph_capture) > 0):
-        #     self._delayed_cudagraph_capture(
-        #         scheduler_output.total_num_scheduled_tokens)
 
         with self.annotate_profile(scheduler_output):
             output = self.model_runner.execute_model(

@@ -331,9 +331,5 @@ class CUDAGraphWrapper:
         # Sync offloader before replay - ensures any external dependencies
         # from pre-capture prefetches are satisfied.
         get_offloader().sync_prev_onload()
-        module_name = getattr(self.runnable, "submod_name", None) or type(self.runnable).__name__
-        # logger.info(f"come in replay module:{module_name} address:{entry.input_addresses}")
-        logger.info(f"come in replay module:{module_name}")
-        # logger.info(f"come in replay address:{entry.input_addresses}")
         entry.cudagraph.replay()
         return entry.output

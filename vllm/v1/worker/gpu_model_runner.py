@@ -4834,8 +4834,16 @@ class GPUModelRunner(
                 max_num_scheduled_tokens=max_query_len,
                 use_cascade_attn=False,
                 allow_microbatching=allow_microbatching,
+                # When is_graph_capturing=True (warmup before capture),
+                # do NOT force_eager even if cudagraph_runtime_mode=NONE.
+                # This ensures batch_desc uses FULL-mode padding
+                # (num_tokens_padded, num_reqs_padded), matching the shapes
+                # used during the actual capture run in execute_model.
+                # AOT compilation happens on the first warmup call, so the
+                # compiled kernel's buffer sizes must match capture-time shapes.
                 force_eager=is_profile
-                or (cudagraph_runtime_mode == CUDAGraphMode.NONE),
+                or (cudagraph_runtime_mode == CUDAGraphMode.NONE
+                    and not is_graph_capturing),
                 # `force_uniform_decode` is used for cudagraph capture; because for
                 # capturing mixed prefill-decode batches, we sometimes use
                 # num_tokens == num_reqs which looks like a uniform decode batch to the
@@ -4853,6 +4861,14 @@ class GPUModelRunner(
 
         if cudagraph_runtime_mode is None:
             cudagraph_runtime_mode = _cudagraph_mode
+        elif is_graph_capturing and cudagraph_runtime_mode == CUDAGraphMode.NONE:
+            # Warmup before capture: cudagraph_runtime_mode=NONE to avoid
+            # triggering CUDAGraph recording in CUDAGraphWrapper, but
+            # _cudagraph_mode may be FULL because force_eager=False above.
+            # This mismatch is intentional: we want FULL-mode batch_desc
+            # (for correct padding shapes) but NONE-mode forward context
+            # (to skip actual graph recording).
+            pass
         else:
             assert cudagraph_runtime_mode == _cudagraph_mode, (
                 f"Cudagraph runtime mode mismatch in dummy_run. "
@@ -4878,23 +4894,28 @@ class GPUModelRunner(
 
         attn_metadata: PerLayerAttnMetadata | None = None
 
-        # Only use dummy (-1) slot mappings for PIECEWISE mode during graph
-        # capture. In PIECEWISE mode, KV cache writes happen in the "glue
-        # code" between submods (via unified_kv_cache_update), so a dummy
-        # run with real slot_mapping would corrupt the live KV cache.
+        # Use real slot_mapping ONLY when capturing a FULL cudagraph.
         # In FULL mode, the KV cache write is *part of* the captured graph
         # (attention runs with force_attention=True), so we must use the
         # real slot_mapping to correctly capture the graph.
-        piecewise_graph_capturing = (
+        # In all other cases (warmup runs, PIECEWISE capture, profile runs),
+        # use dummy (-1) slot mappings to avoid corrupting the live KV cache:
+        # - Warmup: input_batch may contain stale/dirty slot numbers from a
+        #   previous profile_run, writing dummy key/value to those slots would
+        #   corrupt other requests' KV cache blocks.
+        # - PIECEWISE capture: KV cache writes happen in the "glue code"
+        #   between submods (via unified_kv_cache_update), not inside the
+        #   captured graph, so real slots are not needed and would be harmful.
+        use_real_slot_mapping = (
             is_graph_capturing
-            and cudagraph_runtime_mode == CUDAGraphMode.PIECEWISE
+            and cudagraph_runtime_mode == CUDAGraphMode.FULL
         )
         slot_mappings_by_group, slot_mappings = self._get_slot_mappings(
             num_tokens_padded=num_tokens,
             num_reqs_padded=num_reqs_padded,
             num_tokens_unpadded=num_tokens_unpadded,
             ubatch_slices=ubatch_slices_padded,
-            is_graph_capturing=piecewise_graph_capturing,
+            is_graph_capturing=not use_real_slot_mapping,
         )
 
         # slot_mappings_by_group, slot_mappings = self._get_slot_mappings(
@@ -4928,7 +4949,15 @@ class GPUModelRunner(
                 self.query_start_loc.np[1 : num_reqs + 1] = cum_num_tokens
                 self.query_start_loc.copy_to_gpu()
 
-                pad_attn = cudagraph_runtime_mode == CUDAGraphMode.FULL
+                # Use padded num_tokens whenever we are building attn_metadata
+                # for a cudagraph (both warmup and capture). This ensures that
+                # num_actual_tokens in FlashAttentionMetadata is identical
+                # between warmup and capture, so the flash-attn combine kernel
+                # allocates/accesses buffers of the same size in both passes.
+                # Without this, warmup (cudagraph_runtime_mode=NONE) would use
+                # num_tokens_unpadded while capture (FULL) uses num_tokens_padded,
+                # causing an illegal memory access in the combine kernel.
+                pad_attn = is_graph_capturing or cudagraph_runtime_mode == CUDAGraphMode.FULL
                 attn_metadata, _ = self._build_attention_metadata(
                     num_tokens=num_tokens_unpadded,
                     num_tokens_padded=num_tokens_padded if pad_attn else None,
@@ -5331,7 +5360,6 @@ class GPUModelRunner(
         gc.collect()
 
     @instrument(span_name="Capture model")
-    # def capture_model(self) -> int:
     def capture_model(self, specific_token_num: int = None) -> int:
         if self.compilation_config.cudagraph_mode == CUDAGraphMode.NONE:
             logger.warning(
@@ -5347,43 +5375,12 @@ class GPUModelRunner(
         # Trigger CUDA graph capture for specific shapes.
         # Capture the large shapes first so that the smaller shapes
         # can reuse the memory pool allocated for the large shapes.
-
         set_cudagraph_capturing_enabled(True)
         # clean up if cudagraph capture for all the batch sizes
-        # if not specific_token_num:
         gc.collect()
-
-        # ===== MEMORY DIAGNOSIS: sample at multiple points =====
-        # def _mem_snapshot(tag: str):
-        #     torch.cuda.synchronize()
-        #     free, total = torch.cuda.mem_get_info()
-        #     allocated = torch.cuda.memory_allocated()
-        #     reserved  = torch.cuda.memory_reserved()
-        #     logger.info(
-        #         "[MEM DIAG] %s | free=%.2f MiB | allocated=%.2f MiB"
-        #         " | reserved=%.2f MiB | total=%.2f MiB",
-        #         tag,
-        #         free      / (1024**2),
-        #         allocated / (1024**2),
-        #         reserved  / (1024**2),
-        #         total     / (1024**2),
-        #     )
-        #     return free
-
-        # mem_0 = _mem_snapshot("0_before_gc_and_sync")
-        gc.collect()
-        torch.cuda.synchronize()
-        # mem_1 = _mem_snapshot("1_after_gc_sync_before_graph_capture_ctx")
-        # ===== END DIAGNOSIS POINT 1 =====
-
-        # Sample free memory BEFORE entering graph_capture context to avoid
-        # graph_pool creation skewing the baseline measurement.
         torch.cuda.synchronize()
         start_free_gpu_memory = torch.cuda.mem_get_info()[0]
         with maybe_freeze_gc(), graph_capture(device=self.device):
-            # mem_2 = _mem_snapshot("2_inside_graph_capture_ctx_before_capture")
-            # start_free_gpu_memory = torch.cuda.mem_get_info()[0]
-
             if not specific_token_num:
                 for (
                     runtime_mode,
@@ -5394,11 +5391,8 @@ class GPUModelRunner(
                         cudagraph_runtime_mode=runtime_mode,
                     )
             else:
-                logger.info(f"specific_token_num:{specific_token_num}")
                 cudagraph_mode = self.compilation_config.cudagraph_mode
                 if cudagraph_mode.mixed_mode() != CUDAGraphMode.NONE:
-                    logger.info("come in mix mode")
-                    logger.info(f"self.cudagraph_dispatcher.cudagraph_keys:{self.cudagraph_dispatcher.cudagraph_keys}")
                     cudagraph_runtime_mode = cudagraph_mode.mixed_mode()
                     batch_desc = self.cudagraph_dispatcher\
                         ._create_padded_batch_descriptor(
@@ -5407,14 +5401,11 @@ class GPUModelRunner(
                             has_lora=False,
                             num_active_loras=0,
                         )
-                    # self.cudagraph_dispatcher.add_cudagraph_key(
-                    #     cudagraph_runtime_mode, batch_desc)
                     if cudagraph_runtime_mode == CUDAGraphMode.PIECEWISE:
                         from dataclasses import replace as dc_replace
                         batch_desc = dc_replace(batch_desc,
                                                 num_reqs=None,
                                                 uniform=False)
-                    logger.info(f"after add self.cudagraph_dispatcher.cudagraph_keys:{self.cudagraph_dispatcher.cudagraph_keys}")
                     self._capture_cudagraphs(
                         batch_descriptors=[batch_desc],
                         cudagraph_runtime_mode=cudagraph_runtime_mode,)
@@ -5422,7 +5413,6 @@ class GPUModelRunner(
                 # dont already have full mixed prefill-decode cudagraphs
                 if cudagraph_mode.decode_mode() == CUDAGraphMode.FULL and \
                     cudagraph_mode.separate_routine():
-                    logger.info("come in decode mode")
                     max_num_tokens = self.scheduler_config.max_num_seqs * \
                             self.uniform_decode_query_len
 
@@ -5437,8 +5427,6 @@ class GPUModelRunner(
                                 has_lora=False,
                                 num_active_loras=0,
                             )
-                        # self.cudagraph_dispatcher.add_cudagraph_key(
-                        #     CUDAGraphMode.FULL, decode_batch_desc)
                         decode_batch_descs = [decode_batch_desc]
 
                     self._capture_cudagraphs(
@@ -5448,9 +5436,6 @@ class GPUModelRunner(
 
             torch.cuda.synchronize()
             end_free_gpu_memory = torch.cuda.mem_get_info()[0]
-            # mem_3 = _mem_snapshot("3_inside_graph_capture_ctx_after_sync")
-        # mem_4 = _mem_snapshot("4_after_exiting_graph_capture_ctx")
-
         # Disable cudagraph capturing globally, so any unexpected cudagraph
         # capturing will be detected and raise an error after here.
         # Note: We don't put it into graph_capture context manager because
@@ -5465,13 +5450,6 @@ class GPUModelRunner(
         end_time = time.perf_counter()
         elapsed_time = end_time - start_time
         cuda_graph_size = start_free_gpu_memory - end_free_gpu_memory
-        # This usually takes 5~20 seconds.
-        # logger.info_once(
-        #     "Graph capturing finished in %.0f secs, took %.2f GiB",
-        #     elapsed_time,
-        #     cuda_graph_size / (1 << 30),
-        #     scope="local",
-        # )
         if not specific_token_num:
             logger.info("Graph capturing finished in %.0f secs, took %.2f GiB",
                         elapsed_time, cuda_graph_size / (1 << 30))
@@ -5537,21 +5515,19 @@ class GPUModelRunner(
                 )
             )
 
-            # for _ in range(self.compilation_config.cudagraph_num_of_warmups):
+            for _ in range(self.compilation_config.cudagraph_num_of_warmups):
                 # Use CUDAGraphRuntimeStyle.NONE (default) for warmup.
                 # But be careful, warm up with `NONE` is orthogonal to
                 # if we want to warm up attention or not. This is
                 # different from the case where `FULL` implies capture
                 # attention while `PIECEWISE` implies no attention.
-                # logger.info("cuda graph warm up")
-                # dummy_run(
-                #     num_tokens,
-                #     cudagraph_runtime_mode=CUDAGraphMode.NONE,
-                #     allow_microbatching=allow_microbatching,
-                #     num_active_loras=num_active_loras,
-                #     force_attention=False,
-                # )
-                # logger.info("cuda graph warm up over")
+                dummy_run(
+                    num_tokens,
+                    cudagraph_runtime_mode=CUDAGraphMode.NONE,
+                    allow_microbatching=allow_microbatching,
+                    num_active_loras=num_active_loras,
+                    is_graph_capturing=True
+                )
 
             # Capture run
             dummy_run(

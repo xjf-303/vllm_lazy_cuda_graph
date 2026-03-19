@@ -6,15 +6,16 @@ from vllm import LLM, SamplingParams
 # Sample prompts.
 prompts = [
     "Hello, my name is",
-    # "The president of the United States is",
-    # "The capital of France is",
-    # "The future of AI is",
+    "The president of the United States is",
+    "The capital of France is",
+    "The future of AI is",
 ]
 # Create a sampling params object.
 # sampling_params = SamplingParams(temperature=0.8, top_p=0.95)
 sampling_params = SamplingParams(temperature=0.0)
 model_path_8B="/dev/shm/models--Qwen--Qwen3-8B"#"/data/jingfxiong/models--Qwen--Qwen3-8B"
 model_path_32B="/dev/shm/models--Qwen--Qwen3-32B"#"/data/jingfxiong/models--Qwen--Qwen3-32B"
+model_apth_125m="/data/jingfxiong/opt-125m"
 
 def main():
     # experiment for load_model.
@@ -31,7 +32,7 @@ def main():
     # llm = LLM(model=model_path_8B,gpu_memory_utilization=0.6,compilation_config={
     #         "cudagraph_mode":"FULL"})
     llm = LLM(model=model_path_8B,gpu_memory_utilization=0.6,compilation_config={
-            "use_delay_cudagraph_capture": True,"cudagraph_mode":"FULL"},)#FULL_AND_PIECEWISE
+            "use_delay_cudagraph_capture": True,"cudagraph_mode":"FULL_AND_PIECEWISE"},)#FULL_AND_PIECEWISE
 
     # Generate texts from the prompts.
     # The output is a list of RequestOutput objects
